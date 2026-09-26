@@ -5237,6 +5237,455 @@ def client_intake_toggle():
 
     return jsonify({"accepting": status.accepting})
 
+class JobApplication(db.Model):
+    __tablename__ = "job_applications"
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    # --------------------------------------------------
+    # Applicant information
+    # --------------------------------------------------
+
+    first_name = db.Column(
+        db.String(100),
+        nullable=False
+    )
+
+    last_name = db.Column(
+        db.String(100),
+        nullable=False
+    )
+
+    phone = db.Column(
+        db.String(50),
+        nullable=False
+    )
+
+    email = db.Column(
+        db.String(255),
+        nullable=False,
+        index=True
+    )
+
+    best_contact_method = db.Column(
+        db.String(50),
+        nullable=False
+    )
+    # Suggested:
+    # phone
+    # text
+    # email
+
+    town = db.Column(
+        db.String(150),
+        nullable=False,
+        index=True
+    )
+
+    # --------------------------------------------------
+    # Employment information
+    # --------------------------------------------------
+
+    experience = db.Column(
+        db.Text,
+        nullable=True
+    )
+
+    availability = db.Column(
+        db.Text,
+        nullable=False
+    )
+
+    reliable_transportation = db.Column(
+        db.Boolean,
+        nullable=False,
+        default=False
+    )
+
+    # Prefer this instead of using citizenship itself
+    # as a hiring criterion.
+    work_authorization_status = db.Column(
+        db.String(100),
+        nullable=True
+    )
+
+    # Kept here if your application specifically
+    # requires this field.
+    citizenship_status = db.Column(
+        db.String(100),
+        nullable=True
+    )
+
+    # --------------------------------------------------
+    # Optional self-identification / sensitive fields
+    # --------------------------------------------------
+
+    veteran_status = db.Column(
+        db.String(100),
+        nullable=True
+    )
+
+    disability_status = db.Column(
+        db.String(100),
+        nullable=True
+    )
+
+    prior_convictions = db.Column(
+        db.Text,
+        nullable=True
+    )
+
+    # --------------------------------------------------
+    # Internal application management
+    # --------------------------------------------------
+
+    status = db.Column(
+        db.String(50),
+        nullable=False,
+        default="new",
+        index=True
+    )
+    # Suggested:
+    # new
+    # reviewing
+    # contacted
+    # interview
+    # hired
+    # rejected
+    # withdrawn
+
+    internal_notes = db.Column(
+        db.Text,
+        nullable=True
+    )
+
+    created_at = db.Column(
+        db.DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+        index=True
+    )
+
+    updated_at = db.Column(
+        db.DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+
+    def to_dict(self, include_internal=False):
+        data = {
+            "id": self.id,
+
+            "first_name": self.first_name,
+            "last_name": self.last_name,
+            "phone": self.phone,
+            "email": self.email,
+            "best_contact_method": self.best_contact_method,
+            "town": self.town,
+
+            "experience": self.experience,
+            "availability": self.availability,
+            "reliable_transportation": self.reliable_transportation,
+
+            "work_authorization_status": self.work_authorization_status,
+            "citizenship_status": self.citizenship_status,
+
+            "veteran_status": self.veteran_status,
+            "disability_status": self.disability_status,
+            "prior_convictions": self.prior_convictions,
+
+            "status": self.status,
+
+            "created_at": (
+                self.created_at.isoformat()
+                if self.created_at
+                else None
+            ),
+
+            "updated_at": (
+                self.updated_at.isoformat()
+                if self.updated_at
+                else None
+            ),
+        }
+
+        if include_internal:
+            data["internal_notes"] = self.internal_notes
+
+        return data
+
+class JobApplicationSettings(db.Model):
+    __tablename__ = "job_application_settings"
+
+    id = db.Column(
+        db.Integer,
+        primary_key=True
+    )
+
+    applications_open = db.Column(
+        db.Boolean,
+        nullable=False,
+        default=True
+    )
+
+    closed_message = db.Column(
+        db.Text,
+        nullable=True
+    )
+
+    updated_at = db.Column(
+        db.DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "applications_open": self.applications_open,
+            "closed_message": self.closed_message,
+            "updated_at": (
+                self.updated_at.isoformat()
+                if self.updated_at
+                else None
+            ),
+        }
+
+
+@app.route("/job-applications/status", methods=["GET"])
+def get_job_application_status():
+
+    settings = JobApplicationSettings.query.first()
+
+    if not settings:
+        settings = JobApplicationSettings(
+            applications_open=True
+        )
+
+        db.session.add(settings)
+        db.session.commit()
+
+    return jsonify(settings.to_dict()), 200
+
+@app.route("/job-applications", methods=["POST"])
+def create_job_application():
+
+    settings = JobApplicationSettings.query.first()
+
+    if settings and not settings.applications_open:
+        return jsonify({
+            "error": "Applications are currently closed.",
+            "message": settings.closed_message
+        }), 403
+
+    data = request.get_json() or {}
+
+    required_fields = [
+        "first_name",
+        "last_name",
+        "phone",
+        "email",
+        "best_contact_method",
+        "town",
+        "availability",
+    ]
+
+    missing_fields = [
+        field
+        for field in required_fields
+        if not str(data.get(field, "")).strip()
+    ]
+
+    if missing_fields:
+        return jsonify({
+            "error": "Missing required fields.",
+            "fields": missing_fields
+        }), 400
+
+    application = JobApplication(
+        first_name=data["first_name"].strip(),
+        last_name=data["last_name"].strip(),
+        phone=data["phone"].strip(),
+        email=data["email"].strip().lower(),
+
+        best_contact_method=data[
+            "best_contact_method"
+        ].strip(),
+
+        town=data["town"].strip(),
+
+        experience=data.get("experience"),
+        availability=data["availability"],
+
+        reliable_transportation=bool(
+            data.get("reliable_transportation", False)
+        ),
+
+        work_authorization_status=data.get(
+            "work_authorization_status"
+        ),
+
+        citizenship_status=data.get(
+            "citizenship_status"
+        ),
+
+        veteran_status=data.get(
+            "veteran_status"
+        ),
+
+        disability_status=data.get(
+            "disability_status"
+        ),
+
+        prior_convictions=data.get(
+            "prior_convictions"
+        ),
+
+        status="new",
+    )
+
+    db.session.add(application)
+    db.session.commit()
+
+    return jsonify({
+        "message": "Application submitted successfully.",
+        "application": application.to_dict()
+    }), 201
+
+
+
+
+@app.route("/job-applications", methods=["GET"])
+@auth_required()
+def get_job_applications():
+
+    status = request.args.get("status")
+
+    query = JobApplication.query
+
+    if status:
+        query = query.filter(
+            JobApplication.status == status
+        )
+
+    applications = (
+        query
+        .order_by(JobApplication.created_at.desc())
+        .all()
+    )
+
+    return jsonify([
+        application.to_dict(include_internal=True)
+        for application in applications
+    ]), 200
+
+@app.route("/job-applications/<int:application_id>", methods=["GET"])
+@auth_required()
+def get_job_application(application_id):
+
+    application = JobApplication.query.get_or_404(
+        application_id
+    )
+
+    return jsonify(
+        application.to_dict(include_internal=True)
+    ), 200
+
+@app.route("/job-applications/<int:application_id>", methods=["PATCH"])
+@auth_required()
+def update_job_application(application_id):
+
+    application = JobApplication.query.get_or_404(
+        application_id
+    )
+
+    data = request.get_json() or {}
+
+    editable_fields = [
+        "first_name",
+        "last_name",
+        "phone",
+        "email",
+        "best_contact_method",
+        "town",
+        "experience",
+        "availability",
+        "reliable_transportation",
+        "work_authorization_status",
+        "citizenship_status",
+        "veteran_status",
+        "disability_status",
+        "prior_convictions",
+        "status",
+        "internal_notes",
+    ]
+
+    for field in editable_fields:
+        if field in data:
+            setattr(
+                application,
+                field,
+                data[field]
+            )
+
+    db.session.commit()
+
+    return jsonify({
+        "message": "Application updated successfully.",
+        "application": application.to_dict(
+            include_internal=True
+        )
+    }), 200
+
+@app.route("/job-applications/<int:application_id>", methods=["DELETE"])
+@auth_required()
+def delete_job_application(application_id):
+
+    application = JobApplication.query.get_or_404(
+        application_id
+    )
+
+    db.session.delete(application)
+    db.session.commit()
+
+    return jsonify({
+        "message": "Application deleted successfully."
+    }), 200
+
+@app.route("/job-applications/settings", methods=["PATCH"])
+@auth_required()
+def update_job_application_settings():
+
+    settings = JobApplicationSettings.query.first()
+
+    if not settings:
+        settings = JobApplicationSettings(
+            applications_open=True
+        )
+
+        db.session.add(settings)
+
+    data = request.get_json() or {}
+
+    if "applications_open" in data:
+        settings.applications_open = bool(
+            data["applications_open"]
+        )
+
+    if "closed_message" in data:
+        settings.closed_message = data[
+            "closed_message"
+        ]
+
+    db.session.commit()
+
+    return jsonify({
+        "message": "Application settings updated.",
+        "settings": settings.to_dict()
+    }), 200
+
 # ───────────────────────────────
 # 🧑‍💼 Client Model (Inquiry + Profile)
 # ───────────────────────────────
