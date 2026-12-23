@@ -4356,6 +4356,53 @@ def weekly_entries_for_staff(staff_id):
 from sqlalchemy import CheckConstraint
 
 
+
+from datetime import timezone as report_utc
+from zoneinfo import ZoneInfo
+
+
+def _annual_staff_hours(entries, names):
+    eastern = ZoneInfo("America/New_York")
+    years = {}
+    skipped = 0
+    for sid, start, end, seconds in entries:
+        if end is None:
+            continue
+        if not start or end < start or (seconds is not None and seconds < 0):
+            skipped += 1
+            continue
+        if seconds is None:
+            seconds = int((end - start).total_seconds())
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=report_utc.utc)
+        year = start.astimezone(eastern).year
+        group = years.setdefault(year, {})
+        row = group.setdefault(sid, dict(staff_id=sid, full_name=names.get(sid) or f"Staff #{sid}",
+                                         total_seconds=0, count=0))
+        row["total_seconds"] += seconds
+        row["count"] += 1
+    result = []
+    for year in sorted(years, reverse=True):
+        rows = sorted(years[year].values(), key=lambda r: (r["full_name"].casefold(), r["staff_id"]))
+        result.append(dict(year=year, staff_totals=rows,
+                           total_seconds=sum(r["total_seconds"] for r in rows)))
+    return dict(years=result, skipped=skipped)
+
+
+@app.route("/admin/reports/annual", methods=["GET"])
+@admin_or_manager_required()
+def admin_annual_staff_hours():
+    users = (db.session.query(Staff.id, Staff.username, UserProfile.first_name, UserProfile.last_name)
+             .outerjoin(UserProfile, UserProfile.staff_id == Staff.id))
+    names = {sid: f"{first or ''} {last or ''}".strip() or username
+             for sid, username, first, last in users}
+    entry = StaffTimeEntry
+    entries = (db.session.query(entry.staff_id, entry.clock_in_at, entry.clock_out_at,
+                                entry.duration_seconds)
+               .filter(entry.clock_out_at.isnot(None)).yield_per(2000))
+    return jsonify(_annual_staff_hours(entries, names)), 200
+
+
 class UserProfile(db.Model):
     __tablename__ = "user_profiles"
 
